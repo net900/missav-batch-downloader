@@ -443,13 +443,6 @@ exe 会自动在 exe 同级目录创建 `video` 文件夹。也可以在 GUI 中
 
 ---
 
-## 贡献者 Contributors
-
-- [net900](https://github.com/net900) — 项目作者，核心功能实现
-- [jeffmkw](https://github.com/jeffmkw) — 思路原作者（[Missav_ChromeTool](https://github.com/jeffmkw/Missav_ChromeTool)）
-
----
-
 ## 开源协议
 
 MIT License
