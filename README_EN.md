@@ -443,6 +443,13 @@ The exe automatically creates a `video` folder in the same directory as the exe.
 
 ---
 
+## Contributors
+
+- [net900](https://github.com/net900) — Project author, core implementation
+- [jeffmkw](https://github.com/jeffmkw) — Original idea author ([Missav_ChromeTool](https://github.com/jeffmkw/Missav_ChromeTool))
+
+---
+
 ## License
 
 MIT License
