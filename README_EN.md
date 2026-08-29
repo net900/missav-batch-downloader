@@ -1,6 +1,4 @@
-[English](README_EN.md) | 中文
-
-English | [中文](README.md)
+English | [Chinese](README.md)
 
 # MissAv Batch Video Downloader
 
@@ -119,43 +117,43 @@ https://surrit.com/xxx-uuid/480p/video.m3u8
 
 ```mermaid
 flowchart LR
-    subgraph 输入层
-        A1[urls.txt] --> A2["逐行解析<br>标题|URL"]
-        A3[GUI 地址列表] --> A2
+    subgraph Input Layer
+        A1[urls.txt] --> A2["Parse line<br>title|URL"]
+        A3[GUI URL list] --> A2
     end
 
-    subgraph 解析层[解析层 · 走代理]
-        B1[curl_fetch<br>GET 页面HTML] --> B2[extract_uuids<br>正则提取UUID]
-        B2 --> B3[curl_probe<br>逐质量探测m3u8]
-        B3 --> B4{命中?}
-        B4 -->|是| B5[返回 title + m3u8_url]
-        B4 -->|否| B6[下一个UUID]
+    subgraph Fetch Layer[Fetch Layer · via Proxy]
+        B1[curl_fetch<br>GET page HTML] --> B2[extract_uuids<br>regex UUID]
+        B2 --> B3[curl_probe<br>probe qualities]
+        B3 --> B4{Hit?}
+        B4 -->|yes| B5[return title + m3u8_url]
+        B4 -->|no| B6[next UUID]
         B6 --> B3
     end
 
-    subgraph 持久层[持久层]
-        C1[.fetched.json<br>清单文件]
+    subgraph Persistence Layer
+        C1[.fetched.json<br>manifest]
         C1 --- C2["{title, raw_url, referer, m3u8}"]
     end
 
-    subgraph 下载层[下载层 · 直连]
-        D1[parse_m3u8<br>解析分片列表] --> D2[download_segment<br>多线程并发下载]
-        D2 --> D3{AntiBotGate<br>自适应并发控制}
-        D3 -->|分片正常| D4[索引分片<br>00000.ts ...]
-        D3 -->|返回HTML| D5[降并发 + 重试]
-        D4 --> D6{全部分片就绪?}
-        D6 -->|否| D2
-        D6 -->|是| D7[合并]
+    subgraph Download Layer[Download Layer · Direct]
+        D1[parse_m3u8<br>segment list] --> D2[download_segment<br>concurrent download]
+        D2 --> D3{AntiBotGate<br>adaptive control}
+        D3 -->|segment OK| D4[indexed segments<br>00000.ts ...]
+        D3 -->|returns HTML| D5[reduce concurrency + retry]
+        D4 --> D6{all segments ready?}
+        D6 -->|no| D2
+        D6 -->|yes| D7[merge]
     end
 
-    subgraph 输出层
+    subgraph Output Layer
         E1[ffmpeg concat] --> E2[MP4]
-        E3[二进制拼接] --> E4[TS]
+        E3[binary concat] --> E4[TS]
     end
 
-    A2 -->|走代理| B1
-    B5 -->|写入| C1
-    C1 -->|读取| D1
+    A2 -->|via proxy| B1
+    B5 -->|write| C1
+    C1 -->|read| D1
     D7 --> E1
     D7 --> E3
 ```
@@ -228,17 +226,17 @@ Input: https://surrit.com/.../480p/video.m3u8
 
 ```mermaid
 flowchart LR
-    subgraph 阶段1[阶段1: --fetch-only · 走代理]
-        A1[urls.txt] --> A2[批量解析]
+    subgraph Phase 1[Phase 1: --fetch-only · via Proxy]
+        A1[urls.txt] --> A2[Batch fetch]
         A2 --> A3[.fetched.json]
     end
 
-    subgraph 阶段2[阶段2: --download-only · 直连]
-        B1[.fetched.json] --> B2[批量下载]
-        B2 --> B3[MP4/TS文件]
+    subgraph Phase 2[Phase 2: --download-only · Direct]
+        B1[.fetched.json] --> B2[Batch download]
+        B2 --> B3[MP4/TS files]
     end
 
-    A3 -.->|代理断开后<br>直连下载| B1
+    A3 -.->|proxy off<br>direct download| B1
 ```
 
 **Separation principle**:
