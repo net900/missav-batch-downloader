@@ -27,25 +27,11 @@
 
 ### 环境准备
 
-#### 1. 安装 Python（GUI 版需要）
-
-从 [python.org](https://www.python.org/downloads/) 下载安装 Python 3.8+，安装时勾选 **"Add Python to PATH"**。
-
-```bash
-# 验证安装
-python --version
-```
-
-#### 2. 安装 curl（命令行版需要）
-
-**Windows**：下载 [curl for Windows](https://curl.se/windows/)，将 `curl.exe` 所在目录加入系统 PATH。  
-**Linux / macOS**：系统通常自带，用 `curl --version` 验证。
-
-#### 3. 安装 ffmpeg（可选，合并 MP4 用）
+#### 1. 安装 ffmpeg（可选，合并 MP4 用）
 
 下载地址：https://github.com/FFmpeg/FFmpeg
 
-> **Windows 用户**：从 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 或 [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases) 下载 `ffmpeg-release-full.7z`，解压后将 `bin` 目录加入系统 PATH。  
+> **Windows 用户**：从 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 或 [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases) 下载 `ffmpeg-release-full.7z`，解压后将 `bin` 目录加入系统 PATH，确保 `ffmpeg` 命令可在终端直接运行。  
 > **macOS 用户**：`brew install ffmpeg`  
 > **Linux 用户**：`apt install ffmpeg` 或 `yum install ffmpeg`
 
@@ -53,13 +39,11 @@ python --version
 
 ```bash
 ffmpeg -version
-# 输出类似：
-# ffmpeg version 7.1 ...  ← 看到版本号说明安装成功
 ```
 
 > 不装 ffmpeg 也能用，最终输出为 `.ts` 文件，大多数播放器（VLC、PotPlayer）可直接播放。如需 MP4 格式则必须安装 ffmpeg 并确保 `ffmpeg` 命令在 PATH 中。
 
-#### 4. 安装依赖（GUI 版需要）
+#### 2. 安装 PyQt5（GUI 版需要）
 
 ```bash
 pip install PyQt5
@@ -69,11 +53,13 @@ pip install PyQt5
 
 ### 环境准备检查清单
 
+---
+
+### 环境准备检查清单
+
 | 组件 | 命令行版 | GUI 版 | 验证命令 |
 |------|---------|--------|---------|
-| Python 3.8+ | - | 必须 | `python --version` |
-| curl | 必须 | - | `curl --version` |
-| ffmpeg（可选） | 推荐 | 推荐 | `ffmpeg -version` |
+| ffmpeg（可选，合并 MP4 用） | 推荐 | 推荐 | `ffmpeg -version` |
 | PyQt5 | - | 必须 | `python -c "import PyQt5"` |
 
 ---
@@ -212,51 +198,6 @@ https://surrit.com/xxx-uuid/480p/video.m3u8
 ---
 
 ## 技术架构
-
-### 数据流全景
-
-```mermaid
-flowchart LR
-    subgraph 输入层
-        A1[urls.txt] --> A2["逐行解析<br>标题|URL"]
-        A3[GUI 地址列表] --> A2
-    end
-
-    subgraph 解析层[解析层 · 走代理]
-        B1[curl_fetch<br>GET 页面HTML] --> B2[extract_uuids<br>正则提取UUID]
-        B2 --> B3[curl_probe<br>逐质量探测m3u8]
-        B3 --> B4{命中?}
-        B4 -->|是| B5[返回 title + m3u8_url]
-        B4 -->|否| B6[下一个UUID]
-        B6 --> B3
-    end
-
-    subgraph 持久层[持久层]
-        C1[.fetched.json<br>清单文件]
-        C1 --- C2["{title, raw_url, referer, m3u8}"]
-    end
-
-    subgraph 下载层[下载层 · 直连]
-        D1[parse_m3u8<br>解析分片列表] --> D2[download_segment<br>多线程并发下载]
-        D2 --> D3{AntiBotGate<br>自适应并发控制}
-        D3 -->|分片正常| D4[索引分片<br>00000.ts ...]
-        D3 -->|返回HTML| D5[降并发 + 重试]
-        D4 --> D6{全部分片就绪?}
-        D6 -->|否| D2
-        D6 -->|是| D7[合并]
-    end
-
-    subgraph 输出层
-        E1[ffmpeg concat] --> E2[MP4]
-        E3[二进制拼接] --> E4[TS]
-    end
-
-    A2 -->|走代理| B1
-    B5 -->|写入| C1
-    C1 -->|读取| D1
-    D7 --> E1
-    D7 --> E3
-```
 
 ### 模块数据流详解
 

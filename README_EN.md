@@ -27,25 +27,11 @@ Provides a **CLI version** (`batch_m3u8.py`, zero dependencies, only needs syste
 
 ### Environment Setup
 
-#### 1. Install Python (required for GUI)
-
-Download Python 3.8+ from [python.org](https://www.python.org/downloads/), and check **"Add Python to PATH"** during installation.
-
-```bash
-# Verify installation
-python --version
-```
-
-#### 2. Install curl (required for CLI)
-
-**Windows**: Download [curl for Windows](https://curl.se/windows/), add the `curl.exe` directory to system PATH.  
-**Linux / macOS**: curl is usually pre-installed; verify with `curl --version`.
-
-#### 3. Install ffmpeg (optional, needed for MP4 merging)
+#### 1. Install ffmpeg (optional, needed for MP4 merging)
 
 Download: https://github.com/FFmpeg/FFmpeg
 
-> **Windows users**: Download `ffmpeg-release-full.7z` from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases), extract it, and add the `bin` directory to system PATH.  
+> **Windows users**: Download `ffmpeg-release-full.7z` from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases), extract it, and add the `bin` directory to system PATH. Make sure `ffmpeg` is directly callable from the terminal.  
 > **macOS users**: `brew install ffmpeg`  
 > **Linux users**: `apt install ffmpeg` or `yum install ffmpeg`
 
@@ -53,13 +39,11 @@ Verify:
 
 ```bash
 ffmpeg -version
-# Expected output (example):
-# ffmpeg version 7.1 ...  ← If you see a version number, it's installed
 ```
 
 > It's OK to skip ffmpeg — the output will be `.ts` files, which most players (VLC, PotPlayer) can play directly. You only need ffmpeg if you want MP4 format.
 
-#### 4. Install dependencies (required for GUI)
+#### 2. Install PyQt5 (required for GUI)
 
 ```bash
 pip install PyQt5
@@ -71,9 +55,7 @@ pip install PyQt5
 
 | Component | CLI | GUI | Verify Command |
 |-----------|-----|-----|----------------|
-| Python 3.8+ | - | Required | `python --version` |
-| curl | Required | - | `curl --version` |
-| ffmpeg (optional) | Recommended | Recommended | `ffmpeg -version` |
+| ffmpeg (optional, for MP4 merging) | Recommended | Recommended | `ffmpeg -version` |
 | PyQt5 | - | Required | `python -c "import PyQt5"` |
 
 ---
@@ -211,51 +193,6 @@ https://surrit.com/xxx-uuid/480p/video.m3u8
 ---
 
 ## Technical Architecture
-
-### Data Flow Overview
-
-```mermaid
-flowchart LR
-    subgraph Input Layer
-        A1[urls.txt] --> A2["Parse line<br>title|URL"]
-        A3[GUI URL list] --> A2
-    end
-
-    subgraph Fetch Layer[Fetch Layer · via Proxy]
-        B1[curl_fetch<br>GET page HTML] --> B2[extract_uuids<br>regex UUID]
-        B2 --> B3[curl_probe<br>probe qualities]
-        B3 --> B4{Hit?}
-        B4 -->|yes| B5[return title + m3u8_url]
-        B4 -->|no| B6[next UUID]
-        B6 --> B3
-    end
-
-    subgraph Persistence Layer
-        C1[.fetched.json<br>manifest]
-        C1 --- C2["{title, raw_url, referer, m3u8}"]
-    end
-
-    subgraph Download Layer[Download Layer · Direct]
-        D1[parse_m3u8<br>segment list] --> D2[download_segment<br>concurrent download]
-        D2 --> D3{AntiBotGate<br>adaptive control}
-        D3 -->|segment OK| D4[indexed segments<br>00000.ts ...]
-        D3 -->|returns HTML| D5[reduce concurrency + retry]
-        D4 --> D6{all segments ready?}
-        D6 -->|no| D2
-        D6 -->|yes| D7[merge]
-    end
-
-    subgraph Output Layer
-        E1[ffmpeg concat] --> E2[MP4]
-        E3[binary concat] --> E4[TS]
-    end
-
-    A2 -->|via proxy| B1
-    B5 -->|write| C1
-    C1 -->|read| D1
-    D7 --> E1
-    D7 --> E3
-```
 
 ### Module Data Flow Details
 
