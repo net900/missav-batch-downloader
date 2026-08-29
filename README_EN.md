@@ -25,41 +25,150 @@ Provides a **CLI version** (`batch_m3u8.py`, zero dependencies, only needs syste
 
 ## Quick Start
 
-### Requirements
+### Environment Setup
 
-- **CLI version**: Windows / Linux / macOS, with curl installed
-- **GUI version**: Python 3.8+, `pip install PyQt5`
-- **ffmpeg (optional)**: Used for merging into MP4; without it, output is .ts
+#### 1. Install Python (required for GUI)
 
-### CLI Version
+Download Python 3.8+ from [python.org](https://www.python.org/downloads/), and check **"Add Python to PATH"** during installation.
 
 ```bash
-# 1. Prepare urls.txt (one URL per line)
-echo https://thisav2.com/cn/dsod-069 > urls.txt
-
-# 2. One command to fetch + download
-python batch_m3u8.py urls.txt
-
-# 3. Two-phase (recommended: fetch via proxy, download direct)
-python batch_m3u8.py urls.txt --fetch-only
-python batch_m3u8.py urls.txt --download-only
+# Verify installation
+python --version
 ```
 
-### GUI Version
+#### 2. Install curl (required for CLI)
+
+**Windows**: Download [curl for Windows](https://curl.se/windows/), add the `curl.exe` directory to system PATH.  
+**Linux / macOS**: curl is usually pre-installed; verify with `curl --version`.
+
+#### 3. Install ffmpeg (optional, needed for MP4 merging)
+
+Download: https://github.com/FFmpeg/FFmpeg
+
+> **Windows users**: Download `ffmpeg-release-full.7z` from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases), extract it, and add the `bin` directory to system PATH.  
+> **macOS users**: `brew install ffmpeg`  
+> **Linux users**: `apt install ffmpeg` or `yum install ffmpeg`
+
+Verify:
+
+```bash
+ffmpeg -version
+# Expected output (example):
+# ffmpeg version 7.1 ...  ← If you see a version number, it's installed
+```
+
+> It's OK to skip ffmpeg — the output will be `.ts` files, which most players (VLC, PotPlayer) can play directly. You only need ffmpeg if you want MP4 format.
+
+#### 4. Install dependencies (required for GUI)
 
 ```bash
 pip install PyQt5
+```
+
+---
+
+### Setup Checklist
+
+| Component | CLI | GUI | Verify Command |
+|-----------|-----|-----|----------------|
+| Python 3.8+ | - | Required | `python --version` |
+| curl | Required | - | `curl --version` |
+| ffmpeg (optional) | Recommended | Recommended | `ffmpeg -version` |
+| PyQt5 | - | Required | `python -c "import PyQt5"` |
+
+---
+
+### Workflows
+
+#### Method 1: One Command (Beginner-friendly)
+
+```bash
+# Prepare urls.txt (one URL per line)
+echo https://thisav2.com/cn/dsod-069 > urls.txt
+
+# One command: fetch (via proxy) + download (direct)
+python batch_m3u8.py urls.txt
+```
+
+```mermaid
+flowchart LR
+    A[Prepare urls.txt] --> B[Run script<br>python batch_m3u8.py urls.txt]
+    B --> C[Auto-fetch<br>via proxy]
+    C --> D[Auto-download<br>direct]
+    D --> E[Output MP4/TS]
+    style C fill:#4a90d9,color:#fff
+    style D fill:#50b86c,color:#fff
+```
+
+#### Method 2: Two-Phase (Recommended, more control)
+
+```bash
+# Step 1: Fetch only — get m3u8 URLs via proxy
+python batch_m3u8.py urls.txt --fetch-only
+
+# Step 2: Download only — pull segments directly (proxy can be off)
+python batch_m3u8.py urls.txt --download-only
+```
+
+```mermaid
+flowchart LR
+    subgraph Step 1[Step 1: --fetch-only · via Proxy]
+        A[urls.txt] --> B[Batch fetch pages]
+        B --> C[.fetched.json<br>manifest]
+    end
+    subgraph Step 2[Step 2: --download-only · Direct]
+        D[.fetched.json] --> E[Batch download segments]
+        E --> F[MP4/TS files]
+    end
+    C -.->|disconnect proxy<br>before step 2| D
+    style B fill:#4a90d9,color:#fff
+    style E fill:#50b86c,color:#fff
+```
+
+#### Method 3: GUI
+
+```bash
 python batch_m3u8_gui.py
 ```
 
+Steps:
+
+1. **Add URL** — Enter a URL, click "Add" or paste into the list
+2. **Set parameters** — Switch to the "Settings" tab, configure proxy, quality, concurrency, etc.
+3. Choose operation mode:
+   - **① Fetch Only** — Batch fetch UUIDs/m3u8 via proxy
+   - **② Download Only** — Read manifest and download segments directly
+   - **③ All** — Fetch + download in one step
+4. Click "Start", the log panel shows real-time progress
+
 ![GUI Preview](GUI.PNG)
 
-### Package as exe
+```mermaid
+flowchart TD
+    A[Launch GUI] --> B[Enter URLs]
+    B --> C[Set proxy/quality/concurrency]
+    C --> D{Choose mode}
+    D -->|All| E[Fetch+Download<br>fully automatic]
+    D -->|Fetch Only| F[Fetch m3u8 via proxy]
+    D -->|Download Only| G[Download segments direct]
+    E --> H[Output files]
+    F --> H
+    G --> H
+    style E fill:#4a90d9,color:#fff
+    style F fill:#f0a030,color:#fff
+    style G fill:#50b86c,color:#fff
+```
+
+---
+
+### Package as exe (Optional)
 
 ```bash
 pip install nuitka
 python -m nuitka --standalone --onefile --enable-plugin=pyqt5 --windows-console-mode=disable --output-dir=dist batch_m3u8_gui.py
 ```
+
+The resulting `dist/batch_m3u8_gui.exe` runs standalone, no Python environment required.
 
 ---
 
@@ -84,16 +193,6 @@ python -m nuitka --standalone --onefile --enable-plugin=pyqt5 --windows-console-
 | `--fetch-only` | Only fetch metadata via proxy, write to manifest file |
 | `--download-only` | Only download directly from manifest |
 | `--fetched-list <path>` | Manifest file path |
-
-**Workflow**:
-
-1. **Add URL** — Enter a URL in the input box, click "Add" or paste directly into the list
-2. **Set parameters** — Switch to the "Settings" tab, configure proxy, quality, concurrency, etc.
-3. Choose operation mode:
-   - **① Fetch Only** — Batch fetch UUIDs/m3u8 via proxy, write to manifest file
-   - **② Download Only** — Read manifest and download segments directly, no proxy
-   - **③ All** — Fetch + download in one step
-4. The log panel shows real-time progress, the progress bar shows the global completion percentage
 
 ### urls.txt Format
 

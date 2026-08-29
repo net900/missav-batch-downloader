@@ -25,41 +25,150 @@
 
 ## 快速开始
 
-### 环境要求
+### 环境准备
 
-- **命令行版**：Windows / Linux / macOS，系统安装 curl
-- **GUI 版**：Python 3.8+，`pip install PyQt5`
-- **ffmpeg（可选）**：用于合并为 MP4，不装则输出 .ts
+#### 1. 安装 Python（GUI 版需要）
 
-### 命令行版
+从 [python.org](https://www.python.org/downloads/) 下载安装 Python 3.8+，安装时勾选 **"Add Python to PATH"**。
 
 ```bash
-# 1. 准备 urls.txt（每行一个地址）
-echo https://thisav2.com/cn/dsod-069 > urls.txt
-
-# 2. 一条命令解析 + 下载
-python batch_m3u8.py urls.txt
-
-# 3. 两阶段（推荐：解析走代理，下载直连）
-python batch_m3u8.py urls.txt --fetch-only
-python batch_m3u8.py urls.txt --download-only
+# 验证安装
+python --version
 ```
 
-### GUI 版
+#### 2. 安装 curl（命令行版需要）
+
+**Windows**：下载 [curl for Windows](https://curl.se/windows/)，将 `curl.exe` 所在目录加入系统 PATH。  
+**Linux / macOS**：系统通常自带，用 `curl --version` 验证。
+
+#### 3. 安装 ffmpeg（可选，合并 MP4 用）
+
+下载地址：https://github.com/FFmpeg/FFmpeg
+
+> **Windows 用户**：从 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 或 [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases) 下载 `ffmpeg-release-full.7z`，解压后将 `bin` 目录加入系统 PATH。  
+> **macOS 用户**：`brew install ffmpeg`  
+> **Linux 用户**：`apt install ffmpeg` 或 `yum install ffmpeg`
+
+验证安装：
+
+```bash
+ffmpeg -version
+# 输出类似：
+# ffmpeg version 7.1 ...  ← 看到版本号说明安装成功
+```
+
+> 不装 ffmpeg 也能用，最终输出为 `.ts` 文件，大多数播放器（VLC、PotPlayer）可直接播放。如需 MP4 格式则必须安装 ffmpeg 并确保 `ffmpeg` 命令在 PATH 中。
+
+#### 4. 安装依赖（GUI 版需要）
 
 ```bash
 pip install PyQt5
+```
+
+---
+
+### 环境准备检查清单
+
+| 组件 | 命令行版 | GUI 版 | 验证命令 |
+|------|---------|--------|---------|
+| Python 3.8+ | - | 必须 | `python --version` |
+| curl | 必须 | - | `curl --version` |
+| ffmpeg（可选） | 推荐 | 推荐 | `ffmpeg -version` |
+| PyQt5 | - | 必须 | `python -c "import PyQt5"` |
+
+---
+
+### 操作流程
+
+#### 方式一：一条命令完成（新手推荐）
+
+```bash
+# 准备 urls.txt（每行一个地址）
+echo https://thisav2.com/cn/dsod-069 > urls.txt
+
+# 一条命令：解析（走代理）+ 下载（直连）
+python batch_m3u8.py urls.txt
+```
+
+```mermaid
+flowchart LR
+    A[准备 urls.txt] --> B[运行脚本<br>python batch_m3u8.py urls.txt]
+    B --> C[自动解析<br>走代理]
+    C --> D[自动下载<br>直连]
+    D --> E[输出 MP4/TS]
+    style C fill:#4a90d9,color:#fff
+    style D fill:#50b86c,color:#fff
+```
+
+#### 方式二：两步分离（推荐，可控性高）
+
+```bash
+# 步骤1：仅解析，走代理获取 m3u8 地址
+python batch_m3u8.py urls.txt --fetch-only
+
+# 步骤2：仅下载，直连拉取分片（断开代理也不影响）
+python batch_m3u8.py urls.txt --download-only
+```
+
+```mermaid
+flowchart LR
+    subgraph 步骤1[步骤1: --fetch-only · 走代理]
+        A[urls.txt] --> B[批量解析页面]
+        B --> C[.fetched.json<br>清单文件]
+    end
+    subgraph 步骤2[步骤2: --download-only · 直连]
+        D[.fetched.json] --> E[批量下载分片]
+        E --> F[MP4/TS文件]
+    end
+    C -.->|断开代理后<br>再执行步骤2| D
+    style B fill:#4a90d9,color:#fff
+    style E fill:#50b86c,color:#fff
+```
+
+#### 方式三：GUI 图形界面
+
+```bash
 python batch_m3u8_gui.py
 ```
 
+操作步骤：
+
+1. **添加 URL** — 输入框输入地址，点击"添加"或直接粘贴到列表
+2. **设置参数** — 切换到"参数设置"选项卡，配置代理、分辨率、并发数等
+3. 选择操作方式：
+   - **① 仅解析** — 走代理批量获取 UUID/m3u8
+   - **② 仅下载** — 读清单直连下载分片
+   - **③ 全部** — 解析 + 下载一次性完成
+4. 点击"开始"，日志面板实时显示进度
+
 ![GUI 界面预览](GUI.PNG)
 
-### 打包 exe
+```mermaid
+flowchart TD
+    A[启动 GUI] --> B[输入 URL 地址]
+    B --> C[设置代理/分辨率/并发]
+    C --> D{选择操作}
+    D -->|全部| E[解析+下载<br>全自动]
+    D -->|仅解析| F[走代理获取 m3u8]
+    D -->|仅下载| G[直连下载分片]
+    E --> H[输出文件]
+    F --> H
+    G --> H
+    style E fill:#4a90d9,color:#fff
+    style F fill:#f0a030,color:#fff
+    style G fill:#50b86c,color:#fff
+```
+
+---
+
+### 打包 exe（可选）
 
 ```bash
 pip install nuitka
 python -m nuitka --standalone --onefile --enable-plugin=pyqt5 --windows-console-mode=disable --output-dir=dist batch_m3u8_gui.py
 ```
+
+打包后 `dist/batch_m3u8_gui.exe` 可直接运行，无需 Python 环境。
 
 ---
 
@@ -85,16 +194,6 @@ python -m nuitka --standalone --onefile --enable-plugin=pyqt5 --windows-console-
 | `--fetch-only` | 仅走代理解析，写入清单文件 |
 | `--download-only` | 仅按清单直连下载 |
 | `--fetched-list <path>` | 清单文件路径 |
-
-**操作流程**：
-
-1. **添加 URL** — 在输入框输入地址，点击"添加"或直接粘贴到列表
-2. **设置参数** — 切换到"参数设置"选项卡，配置代理、分辨率、并发数等
-3. 选择操作方式：
-   - **① 仅解析** — 走代理批量获取 UUID/m3u8，写入清单文件
-   - **② 仅下载** — 读清单直连下载分片，不走代理
-   - **③ 全部** — 解析 + 下载一次性完成
-4. 日志面板实时显示进度，进度条显示全局完成百分比
 
 ### urls.txt 格式
 
