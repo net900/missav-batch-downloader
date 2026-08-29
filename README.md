@@ -1,3 +1,5 @@
+[English](README_EN.md) | 中文
+
 # MissAv视频批量下载器
 
 一款专为 surrit 系站点（MissAv、ThisAv 等）设计的批量视频下载工具，参考了 [Missav_ChromeTool](https://github.com/jeffmkw/Missav_ChromeTool) 的思路，去掉 Chrome/页面嗅探依赖，实现纯命令行与 GUI 双模式。
@@ -49,6 +51,8 @@ python batch_m3u8.py urls.txt --download-only
 pip install PyQt5
 python batch_m3u8_gui.py
 ```
+
+![GUI 界面预览](GUI.PNG)
 
 ### 打包 exe
 
@@ -443,7 +447,7 @@ exe 会自动在 exe 同级目录创建 `video` 文件夹。也可以在 GUI 中
 
 MIT License
 
-Copyright (c) 2024
+Copyright (c) 2026
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
