@@ -2,7 +2,7 @@
 """
 批量 m3u8 下载（参考 Missav_ChromeTool 思路，去掉 Chrome/页面嗅探依赖）
 ====================================================================
-用法（Windows / 其它平台均可，无需 pip 安装任何第三方库，依赖系统 curl）：
+用法（Windows / 其它平台均可，无需 pip 安装任何第三方库）：
 
     python batch_m3u8.py urls.txt
     python batch_m3u8.py urls.txt --ffmpeg-path H:\\qiep\\ffmpeg2.exe   # 用本机 ffmpeg 出 mp4
@@ -14,26 +14,33 @@
     可选自定义标题：       标题 | https://thisav2.com/cn/drpt-120
     （# 开头或空行忽略）
 
-默认：代理 http://127.0.0.1:10810；质量优先 480p；保存到 H:\\aa00\\0828；
+默认：代理 http://127.0.0.1:10810；质量优先 360p；保存到当前目录；
+流程：默认两阶段——先走代理把 urls.txt 里所有页面解析成 m3u8 并写入清单，
+      再直连（不走代理）批量下载分片；分片被 403 时可加 --segment-proxy 改走代理；
+      也可分步执行：--fetch-only 只解析出清单，--download-only 只按清单下载分片；
 并发：每视频分片并发默认 --workers 50，多个视频并行默认 --parallel 3；
-      检测到反爬(分片返回HTML)会自动降并发（降到地板后稳定跑），兼顾速度与稳定。
-合并：--ffmpeg-path H:\\qiep\\ffmpeg2.exe 用本地 ffmpeg 转 mp4；否则输出 .ts。
+合并：--ffmpeg-path 用本地 ffmpeg 转 mp4；否则输出 .ts。
 分片保留：默认合并后保留分片目录（便于中断/续传）；加 --cleanup 会在合并后删除分片。
-断点续传：已下载分片/成品会自动跳过，重跑只补缺失分片（下载中的分片用 .part 暂存，崩溃不产生半截文件）。
-注意：只支持无 AES-128 加密的明文 TS 分片。
+断点续传：已下载分片/成品会自动跳过，重跑只补缺失分片（下载中的分片用 .part 暂存）。
+重试：分片失败会立即多轮补下（--max-rounds，默认 5 轮），每轮自动降并发规避反爬；
+      始终失败且 URL 以 .jpeg 结尾的分片会按占位条目跳过（不影响合并）。
+域名回退：surrit 分片被 403 时可用 --segment-host c.surrit.com 直连备用域名。
+注意：只支持无 AES-128 加密的明文 TS 分片；分片一律按序号存为 .ts（扩展名不可信，
+      例如 c.surrit.com 的分片名为 .jpeg 但内容是 MPEG-TS）。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
+import time
 import threading
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -54,18 +61,21 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
-# 探测质量顺序：默认优先 480p，其次 720p，最后 1080p
-QUALITIES = ("360p","480p", "854x480", "720p", "1280x720", "1080p", "1920x1080")
+# 探测质量顺序：默认优先 360p，其次 480p / 720p / 1080p
+QUALITIES = ("360p", "480p", "854x480", "720p", "1280x720", "1080p", "1920x1080")
 DEFAULT_OUTPUT = ""
 DEFAULT_PARALLEL = 3
 DEFAULT_WORKERS = 50          # 每个视频的分片并发上限（默认 50）
-FLOOR_WORKERS = 8             # 反爬降级并发地板（不低于此，避免卡死）
+DEFAULT_MAX_ROUNDS = 5        # 分片失败后的补下轮数（失败立即重试）
+FLOOR_WORKERS = 4             # 反爬降级并发地板
 HTML_SNIFF = 32               # 校验分片前多少字节是否 HTML（反爬特征）
+TS_SYNC = 0x47                # MPEG-TS 同步字节
 UUID_RE = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
 # surrit 域名直链 UUID（页面里常以 JSON 转义形式出现，\/ 与 / 都匹配）优先
 SURRIT_UUID_RE = re.compile(r"surrit\.com[\\/]+([a-f0-9-]{36})[\\/]")
-CURL = "curl.exe" if sys.platform == "win32" else "curl"
 SEGMENT_RETRIES = 3
+# 兼容旧接口（GUI 仍在 import 该常量）；分片下载已改用 urllib，不再依赖 curl
+CURL = "curl.exe" if sys.platform == "win32" else "curl"
 
 
 # Windows 隐藏控制台窗口标志
@@ -96,26 +106,36 @@ def sanitize_title(title: str, max_len: int = 120) -> str:
     return title[:max_len] or "video"
 
 
-def curl_base_args(proxy: str | None, max_time: int) -> list[str]:
-    args = [
-        CURL, "-sS", "--http1.1", "--connect-timeout", "15",
-        "--max-time", str(max_time), "-A", USER_AGENT,
-    ]
+# ---------------------------------------------------------------------------
+# HTTP（urllib，线程安全；不再为每个分片起 curl 进程）
+# ---------------------------------------------------------------------------
+def http_get(url: str, referer: str, proxy: str | None, timeout: int = 40,
+             retries: int = 1) -> tuple[int, bytes]:
+    """GET 返回 (状态码, 内容)。403/404 等 HTTP 错误也返回状态码而不是抛异常。"""
+    handlers = []
     if proxy:
-        args += ["-x", proxy]
-    return args
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Referer": referer})
+    last_exc: Exception | None = None
+    for _ in range(retries + 1):
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, b""
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            time.sleep(1)
+    raise DownloadError(f"GET 失败: {url} -> {last_exc}")
 
 
 def curl_fetch(url: str, referer: str, proxy: str | None) -> bytes:
-    """GET 返回字节。"""
-    result = subprocess.run(
-        curl_base_args(proxy, 40) + ["-e", referer, url],
-        capture_output=True, check=False,
-        **_sp_kwargs(),
-    )
-    if result.returncode != 0 or not result.stdout:
-        raise DownloadError(f"GET 失败: {url} -> {result.stderr.decode('utf-8', 'replace')[:200]}")
-    return result.stdout
+    """兼容旧接口：GET 返回字节（非 2xx 视为失败）。"""
+    code, data = http_get(url, referer, proxy, retries=1)
+    if code != 200 or not data:
+        raise DownloadError(f"GET 失败: {url} -> HTTP {code}")
+    return data
 
 
 def curl_probe(url: str, referer: str, proxy: str | None) -> bool:
@@ -188,11 +208,16 @@ def resolve_m3u8(page_or_m3u8: str, proxy: str | None, referer: str) -> tuple[st
 def looks_like_html(data: bytes) -> bool:
     """分片内容前若干字节含 HTML 特征 → 判定被反爬劫持。"""
     head = data[:HTML_SNIFF].lstrip().lower()
-    return head.startswith((b"<",)) or head.startswith(b"<!doctype") or head.startswith(b"<html")
+    return head.startswith(b"<") or head.startswith(b"<!doctype") or head.startswith(b"<html")
+
+
+def looks_like_ts(data: bytes) -> bool:
+    """MPEG-TS 分片以 0x47 同步字节开头（扩展名不可信：.jpeg 也可能是真分片）。"""
+    return bool(data) and data[0] == TS_SYNC
 
 
 class AntiBotGate:
-    """自适应并发门控：允许有限个分片同时在飞；一旦检测到反爬(HTML)则并发减半，降到地板为止。
+    """自适应并发门控：允许有限个分片同时在飞；一旦检测到反爬(HTML/403)则并发减半，降到地板为止。
 
     只降不升：避免反复横跳再次触发反爬，保证批量能稳定跑完。
     """
@@ -240,48 +265,48 @@ def parse_m3u8(content: str) -> list[tuple[float, str]]:
     return segs
 
 
+def is_placeholder(name: str) -> bool:
+    """surrit 的 .jpeg 条目多为预览占位（固定 403）；失败时可按占位跳过。"""
+    return name.lower().split("?")[0].endswith(".jpeg")
+
+
 def download_segment(seg_url: str, referer: str, proxy: str | None, dest: Path) -> str:
-    """下载单个分片到 dest，返回状态: 'ok' / 'antibot' / 'fail'。
+    """下载单个分片到 dest，返回状态: 'ok' / 'antibot' / 'forbidden' / 'fail'。
 
     - 利用 .part 临时文件：完成才改名，中断不产生半截文件，可安全续传。
     - 已存在完整分片(非 .part)则跳过(断点续传核心)。
-    - 内容被反爬劫持成 HTML 时返回 'antibot'（并清除残留），供上层降并发重试。
+    - 不校验扩展名，只校验内容是否 MPEG-TS；HTML 判定被反爬。
     """
     if dest.exists() and dest.stat().st_size > 0:
         return "ok"
     part = dest.with_name(dest.name + ".part")
-    last_err = ""
+    last_status = "fail"
     for _ in range(SEGMENT_RETRIES):
-        r = subprocess.run(
-            # --continue-at - : 支持 HTTP Range，中断后可断点续传该分片本身
-            curl_base_args(proxy, 60) + ["-C", "-", "-e", referer, "-o", str(part), seg_url],
-            capture_output=True, check=False,
-            **_sp_kwargs(),
-        )
-        if r.returncode != 0:
-            last_err = r.stderr.decode("utf-8", "replace")[-200:]
-            continue
-        if not part.exists() or part.stat().st_size <= 0:
-            last_err = "空响应"
-            continue
-        # 内容校验：被反爬劫持成 HTML → 判定 antitbot
         try:
-            with open(part, "rb") as f:
-                peek = f.read(HTML_SNIFF)
-        except OSError:
-            peek = b""
-        if looks_like_html(peek):
-            part.unlink(missing_ok=True)
-            return "antibot"
+            code, data = http_get(seg_url, referer, proxy, timeout=60)
+        except DownloadError:
+            last_status = "fail"
+            time.sleep(1)
+            continue
+        if code == 403:
+            last_status = "forbidden"
+            time.sleep(2)
+            continue
+        if code != 200 or not data:
+            last_status = "fail"
+            time.sleep(1)
+            continue
+        if looks_like_html(data):
+            last_status = "antibot"
+            break
+        if not looks_like_ts(data):
+            last_status = "fail"
+            continue
+        part.write_bytes(data)
         part.replace(dest)  # 原子改名，完成
         return "ok"
-    # 重试仍失败，清除残留 .part
-    if part.exists():
-        try:
-            part.unlink()
-        except OSError:
-            pass
-    raise DownloadError(f"分片下载失败: {seg_url} -> {last_err}")
+    part.unlink(missing_ok=True)
+    return last_status
 
 
 def download_video(
@@ -296,6 +321,8 @@ def download_video(
     keep_segments: bool,
     ffmpeg_cmd: str | None,
     progress_callback: callable | None = None,
+    max_rounds: int = DEFAULT_MAX_ROUNDS,
+    segment_host: str | None = None,
 ) -> Path:
     use_ffmpeg = ffmpeg_cmd is not None
     safe = sanitize_title(title)
@@ -327,24 +354,29 @@ def download_video(
     print(f"  分片 {total} 个，线程 {workers}，获取代理 {'on' if proxy else 'off'}，分片代理 {'on' if segment_proxy else 'off'}")
 
     base = m3u8_url.rsplit("/", 1)[0] + "/"
+    if segment_host:
+        # 备用域名：surrit.com 直连被 403 时可切 c.surrit.com
+        parsed = urlparse(base)
+        base = f"{parsed.scheme}://{segment_host}{parsed.path or '/'}"
     gate = AntiBotGate(workers)
     done = 0
     failed = 0
+    state_lock = threading.Lock()
 
     def _download_one(idx: int, seg_url: str) -> str:
         gate.enter()
         try:
-            # 分片下载默认不走代理（surrit 视频 CDN 直连更快更稳），需要时用 --segment-proxy
-            return download_segment(
-                urljoin(base, seg_url), referer, segment_proxy, index_dir / f"{idx:05d}.ts"
-            )
+            return download_segment(urljoin(base, seg_url), referer, segment_proxy,
+                                    index_dir / f"{idx:05d}.ts")
         finally:
             pass
 
-    def _run_segments(idxs: list[int], collect_retry: bool) -> list[int]:
-        """并行下载分片，返回本轮被反爬拦截的分片索引（collect_retry=True 时收集）。"""
+    def _run_segments(idxs: list[int]) -> list[int]:
+        """并行下载给定分片，返回仍未成功的索引列表（本轮内已即时重试）。"""
         nonlocal done, failed
         retry: list[int] = []
+        if not idxs:
+            return retry
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futs = {pool.submit(_download_one, i, segments[i][1]): i for i in idxs}
             for fut in as_completed(futs):
@@ -352,28 +384,51 @@ def download_video(
                 try:
                     status = fut.result()
                 except DownloadError:
-                    failed += 1
-                    continue
-                if status == "antibot":
-                    gate.exit_antibot()
-                    if collect_retry:
-                        retry.append(i)  # 降并发后重试
+                    status = "fail"
+                if status == "ok":
+                    gate.exit_ok()
+                    with state_lock:
+                        done += 1
+                        if progress_callback:
+                            progress_callback(done, total)
+                        if done % 50 == 0 or done + failed == total:
+                            print(f"  就绪 {done}/{total}，失败 {failed}，并发 {gate.current}", end="\r", flush=True)
+                else:
+                    if status == "antibot":
+                        gate.exit_antibot()
                     else:
-                        failed += 1
-                    continue
-                gate.exit_ok()
-                done += 1
-                if progress_callback:
-                    progress_callback(done, total)
-                if done % 50 == 0 or (done + failed) == total:
-                    print(f"  就绪 {done}/{total}，失败 {failed}，并发 {gate.current}", end="\r", flush=True)
+                        gate.exit_ok()
+                    retry.append(i)
         return retry
 
-    anti_retry = _run_segments(list(range(total)), collect_retry=True)
-    if anti_retry:
-        print(f"\n  检测到反爬，并发降为 {gate.current}，补齐 {len(anti_retry)} 个被拦分片…")
-        # 补跑轮（collect_retry=False）：反爬/失败直接计入 failed，done/failed 在内部更新
-        _run_segments(anti_retry, collect_retry=False)
+    # 第一轮：全量下载
+    pending = _run_segments(list(range(total)))
+    # 后续轮：失败分片立即补下（不等待、不退出；并发随反爬自动下降）
+    round_no = 1
+    while pending and round_no < max_rounds:
+        round_no += 1
+        print(f"\n  第 {round_no}/{max_rounds} 轮补下 {len(pending)} 个缺失分片（并发 {gate.current}）…")
+        pending = _run_segments(pending)
+
+    if pending:
+        print(f"\n  仍有 {len(pending)} 个分片未成功，判定占位/放弃…")
+        hard_fail: list[int] = []
+        skipped_placeholder: list[int] = []
+        for i in pending:
+            if is_placeholder(segments[i][1]):
+                skipped_placeholder.append(i)
+            else:
+                hard_fail.append(i)
+        if skipped_placeholder:
+            print(f"  已跳过 .jpeg 占位分片 {len(skipped_placeholder)} 个（索引 {skipped_placeholder[:10]}…）")
+            with state_lock:
+                done += len(skipped_placeholder)
+        if hard_fail:
+            failed = len(hard_fail)
+            raise DownloadError(
+                f"{failed} 个分片下载失败，已保留 {len(list(index_dir.glob('*.ts')))} 个完整分片"
+                f"（重跑同一命令会自动续传缺失分片后合并）"
+            )
 
     print(f"  就绪 {done}/{total} 分片，失败 {failed}，当前并发 {gate.current}（重跑可续传缺失片）      ")
 
@@ -381,13 +436,6 @@ def download_video(
     ready_list = sorted(index_dir.glob("*.ts"))
     if not ready_list:
         raise DownloadError(f"没有分片可供合并: {safe}")
-
-    # 合并：仅当全部分片就绪才合并（保证产物完整）；有缺失则保留分片供续传
-    if failed > 0:
-        raise DownloadError(
-            f"{failed} 个分片下载失败，已保留 {len(ready_list)} 个完整分片"
-            f"（重跑同一命令会自动续传缺失分片后合并）"
-        )
 
     if use_ffmpeg and ffmpeg_cmd:
         list_file = task_dir / "concat.txt"
@@ -434,6 +482,8 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help=f"每个视频的分片并发上限（默认 {DEFAULT_WORKERS}，反爬会自动降级到地板 {FLOOR_WORKERS}）")
     ap.add_argument("--parallel", type=int, default=DEFAULT_PARALLEL, help=f"同时下载几个视频（默认 {DEFAULT_PARALLEL}）")
     ap.add_argument("--max-segments", type=int, default=None, help="每个只下前 N 片，测通流程用")
+    ap.add_argument("--max-rounds", type=int, default=DEFAULT_MAX_ROUNDS, help=f"分片失败后的补下轮数（默认 {DEFAULT_MAX_ROUNDS}，失败立即重试）")
+    ap.add_argument("--segment-host", default=None, help="分片域名回退，如 c.surrit.com（surrit.com 直连 403 时使用）")
     ap.add_argument("--cleanup", action="store_true", help="合并成 mp4 后删除分片目录（默认保留分片，便于中断/后续续传）")
     ap.add_argument("--no-ffmpeg", action="store_true", help="即使有 ffmpeg 也输出 .ts")
     ap.add_argument("--ffmpeg-path", default=None, help="ffmpeg 可执行文件/完整路径（如 H:\\qiep\\ffmpeg2.exe；默认用 PATH 里的 ffmpeg）")
@@ -461,14 +511,15 @@ def main() -> int:
             return args.referer or f"{urlparse(raw_url).scheme}://{urlparse(raw_url).netloc}"
         return f"{urlparse(raw_url).scheme}://{urlparse(raw_url).netloc}"
 
-    # ---------------- 阶段1：仅走代理解析 UUID/m3u8，写入清单 ----------------
-    if args.fetch_only:
-        if not Path(args.list_file).is_file():
-            print(f"找不到列表文件: {args.list_file}")
-            return 1
-        records: list[dict] = []
-        entries: list[tuple[str, str, str]] = []  # (title, raw_url, referer)
-        for raw in Path(args.list_file).read_text(encoding="utf-8-sig").splitlines():
+    # ---------------- 默认两阶段：先走代理抓全部 m3u8，再直连下载分片 ----------------
+    list_file = Path(args.list_file)
+
+    def _read_entries() -> list[tuple[str, str, str]]:
+        entries: list[tuple[str, str, str]] = []
+        if not list_file.is_file():
+            print(f"找不到列表文件: {list_file}")
+            return entries
+        for raw in list_file.read_text(encoding="utf-8-sig").splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
@@ -477,91 +528,82 @@ def main() -> int:
                 entries.append((t.strip(), u.strip(), _guess_referer(t.strip(), u.strip())))
             else:
                 entries.append(("", line, _guess_referer("", line)))
-        print(f"[fetch] 解析 {len(entries)} 个地址（走代理 {proxy}）…")
+        return entries
 
-        def _resolve(e: tuple[str, str, str]) -> tuple[str, dict]:
+    def _fetch_stage(entries: list[tuple[str, str, str]]) -> tuple[list[dict], int]:
+        """阶段1：走代理解析页面/m3u8，返回清单记录。"""
+
+        def _resolve(e: tuple[str, str, str]) -> dict:
             title, raw, referer = e
             rt, m3u8_url = resolve_m3u8(raw, proxy, referer)
             if title:
                 rt = title
-            return raw, {"title": rt, "raw_url": raw, "referer": referer, "m3u8": m3u8_url}
+            return {"title": rt, "raw_url": raw, "referer": referer, "m3u8": m3u8_url}
 
-        okd, failed_n = 0, 0
+        recs: list[dict] = []
+        failed_n = 0
         with ThreadPoolExecutor(max_workers=args.parallel) as pool:
             futs = {pool.submit(_resolve, e): e for e in entries}
             for fut in as_completed(futs):
                 e = futs[fut]
                 try:
-                    raw, rec = fut.result()
+                    rec = fut.result()
                 except Exception as exc:  # noqa: BLE001
                     failed_n += 1
                     print(f"    [X] 解析失败 [{e[1]}]: {exc}")
                     continue
-                records.append(rec)
-                okd += 1
-                print(f"    解析OK [{raw}] → {rec['m3u8']}")
-        fetched_list.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"[fetch] 完成：成功 {okd} / 失败 {failed_n}，清单已写 {fetched_list}")
-        print(f"[fetch] 下一步运行 --download-only 即可全部直连下载（不再走代理）")
-        return 0 if failed_n == 0 else 1
+                recs.append(rec)
+                print(f"    解析OK [{e[1]}] → {rec['m3u8']}")
+        fetched_list.write_text(json.dumps(recs, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[fetch] 完成：成功 {len(recs)} / 失败 {failed_n}，清单已写 {fetched_list}")
+        return recs, 0 if failed_n == 0 else 1
 
-    # ---------------- 阶段2 / 直接：下载 ----------------
-    list_file = Path(args.list_file)
-    tasks: list[tuple[str, str, str, str | None]] = []  # (title, raw_url, referer, m3u8或None)
+    # ---------------- 阶段2：按清单下载分片（默认直连，不走代理） ----------------
+    records: list[dict] = []
+    exit_code = 0
     if args.download_only:
         if not fetched_list.is_file():
             print(f"清单文件不存在: {fetched_list}（请先运行 --fetch-only）")
             return 1
-        for rec in json.loads(fetched_list.read_text(encoding="utf-8")):
-            tasks.append((rec.get("title", ""), rec.get("raw_url", ""), rec.get("referer", ""), rec.get("m3u8")))
-        if not tasks:
+        records = json.loads(fetched_list.read_text(encoding="utf-8"))
+        if not records:
             print(f"清单为空: {fetched_list}")
             return 1
-        print(f"[download] 从清单 {fetched_list} 取 {len(tasks)} 个任务，分片直连下载（不走代理）")
+        print(f"[download] 从清单 {fetched_list} 取 {len(records)} 个任务，分片{'走代理' if args.segment_proxy else '直连'}")
     else:
-        if not list_file.is_file():
-            print(f"找不到列表文件: {list_file}")
-            return 1
-        for raw in list_file.read_text(encoding="utf-8-sig").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "|" in line:
-                t, _, u = line.partition("|")
-                tasks.append((t.strip(), u.strip(), _guess_referer(t.strip(), u.strip()), None))
-            else:
-                tasks.append(("", line, _guess_referer("", line), None))
-        if not tasks:
+        entries = _read_entries()
+        if not entries:
             print("列表为空")
             return 1
-        print(f"共 {len(tasks)} 个任务，并行 {args.parallel} 个")
+        print(f"[fetch] 解析 {len(entries)} 个地址（走代理 {proxy}）…")
+        records, exit_code = _fetch_stage(entries)
+        if args.fetch_only:
+            print("[fetch] 下一步运行 --download-only 即可全部直连下载（不再走代理）")
+            return exit_code
+        if not records:
+            return exit_code
+        print(f"[download] 开始下载 {len(records)} 个视频，分片{'走代理' if args.segment_proxy else '直连'}")
 
-    def run_one(item: tuple[str, str, str, str | None]) -> Path:
-        title, url, referer, m3u8_url = item
-        if m3u8_url is None:
-            # 直接模式：边走代理解析边下载（无清单）
-            rt, m3u8_url = resolve_m3u8(url, proxy, referer)
-            if title:
-                rt = title
-            title = rt
+    def run_one(rec: dict) -> Path:
         return download_video(
-            title, m3u8_url, referer, output_root,
+            rec.get("title", ""), rec.get("m3u8"), rec.get("referer", ""), output_root,
             proxy, args.segment_proxy, args.workers, args.max_segments, not args.cleanup, ffmpeg_cmd,
+            max_rounds=args.max_rounds, segment_host=args.segment_host,
         )
 
     ok, fail = 0, 0
     with ThreadPoolExecutor(max_workers=args.parallel) as pool:
-        futures = {pool.submit(run_one, t): t for t in tasks}
+        futures = {pool.submit(run_one, r): r for r in records}
         for fut in as_completed(futures):
             try:
-                p = fut.result()
+                fut.result()
                 ok += 1
             except Exception as e:  # noqa: BLE001
                 fail += 1
-                print(f"[X] 失败 [{futures[fut][1]}]: {e}")
+                print(f"[X] 失败 [{futures[fut].get('raw_url')}]: {e}")
 
     print(f"\n完成: 成功 {ok} / 失败 {fail}")
-    return 0 if fail == 0 else 1
+    return 0 if fail == 0 and exit_code == 0 else 1
 
 
 if __name__ == "__main__":
