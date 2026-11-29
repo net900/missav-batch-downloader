@@ -63,6 +63,8 @@ USER_AGENT = (
 )
 # 探测质量顺序：默认优先 360p，其次 480p / 720p / 1080p
 QUALITIES = ("360p", "480p", "854x480", "720p", "1280x720", "1080p", "1920x1080")
+# 解析 m3u8 的候选域名：surrit.com 失败时回退 c.surrit.com（新片常见）
+HOSTS = ("surrit.com", "c.surrit.com")
 DEFAULT_OUTPUT = ""
 DEFAULT_PARALLEL = 3
 DEFAULT_WORKERS = 50          # 每个视频的分片并发上限（默认 50）
@@ -189,15 +191,24 @@ def resolve_m3u8(page_or_m3u8: str, proxy: str | None, referer: str) -> tuple[st
     print(f"  [解析] 候选 UUID: {', '.join(uuids[:3])}{' …' if len(uuids) > 3 else ''}")
 
     for i, uuid in enumerate(uuids, 1):
-        for quality in QUALITIES:
-            url = f"https://surrit.com/{uuid}/{quality}/video.m3u8"
-            if curl_probe(url, referer, proxy):
-                print(f"  [解析] 命中 {uuid} @ {quality}")
+        for host in HOSTS:
+            for quality in QUALITIES:
+                url = f"https://{host}/{uuid}/{quality}/video.m3u8"
+                if curl_probe(url, referer, proxy):
+                    print(f"  [解析] 命中 {uuid} @ {host}/{quality}")
+                    if not title:
+                        # 回退：用页面 URL 最后一段当标题
+                        last = urlparse(page_or_m3u8).path.rstrip("/").rsplit("/", 1)[-1]
+                        title = last or uuid
+                    return title, url
+            # 部分新片只提供 master playlist
+            master = f"https://{host}/{uuid}/playlist.m3u8"
+            if curl_probe(master, referer, proxy):
+                print(f"  [解析] 命中 master playlist {uuid} @ {host}")
                 if not title:
-                    # 回退：用页面 URL 最后一段当标题
                     last = urlparse(page_or_m3u8).path.rstrip("/").rsplit("/", 1)[-1]
                     title = last or uuid
-                return title, url
+                return title, master
         print(f"  [解析] UUID {uuid} 无可用 m3u8，尝试下一个…")
     raise DownloadError(f"所有候选 UUID 均无可用 m3u8（{page_or_m3u8}）")
 
@@ -251,6 +262,26 @@ class AntiBotGate:
     @property
     def current(self) -> int:
         return self.max_conc
+
+
+def pick_variant(master_playlist: str, master_url: str) -> str | None:
+    """从 master playlist 里按 QUALITIES 优先级选一个子清单 URL。"""
+    variants: list[str] = []
+    lines = master_playlist.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip().startswith("#EXT-X-STREAM-INF"):
+            for nxt in lines[i + 1:]:
+                nxt = nxt.strip()
+                if nxt and not nxt.startswith("#"):
+                    variants.append(urljoin(master_url, nxt))
+                    break
+    if not variants:
+        return None
+    for quality in QUALITIES:
+        for v in variants:
+            if quality in v:
+                return v
+    return variants[0]
 
 
 def parse_m3u8(content: str) -> list[tuple[float, str]]:
@@ -340,6 +371,12 @@ def download_video(
     index_dir.mkdir(parents=True, exist_ok=True)
 
     playlist = curl_fetch(m3u8_url, referer, proxy).decode("utf-8", "replace")
+    if "#EXT-X-STREAM-INF" in playlist:
+        variant = pick_variant(playlist, m3u8_url)
+        if variant:
+            print(f"  [master] 选择子清单 -> {variant}")
+            m3u8_url = variant
+            playlist = curl_fetch(m3u8_url, referer, proxy).decode("utf-8", "replace")
     segments = parse_m3u8(playlist)
     if not segments:
         raise DownloadError(f"m3u8 无分片: {m3u8_url}")
