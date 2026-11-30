@@ -485,6 +485,11 @@ exe 会自动在 exe 同级目录创建 `video` 文件夹。也可以在 GUI 中
 
 ## 更新记录
 
+### 2026-11-30
+
+- **解析域名回退**：依次尝试 `surrit.com`、`c.surrit.com`（新片在 `surrit.com` 常 403，`c.surrit.com` 正常）
+- **支持 master playlist**：命中 `/{uuid}/playlist.m3u8` 时按 `QUALITIES` 优先级自动选子清单
+
 ### 2026-11-23
 
 - **默认两阶段流程**：不带参数运行时先走代理把 `urls.txt` 里所有页面解析成 m3u8 并写入 `.fetched.json`，随后直连（不走代理）批量下载分片；`--fetch-only` / `--download-only` 仍可单独执行某一阶段
